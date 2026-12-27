@@ -1,0 +1,128 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>仓库巡检 · 实验回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f3;color:#132f3c;font:15px/1.6 "Microsoft YaHei",sans-serif}main{max-width:1190px;margin:auto;padding:24px}
+h1{font-size:26px;letter-spacing:1px;margin:0 0 4px}header,.row,.legend,nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}header{margin-bottom:18px}
+small,footer{color:#566c78;font-size:13px}.tag,button,select{border-radius:7px;padding:8px 14px;font:inherit}
+button,select{cursor:pointer;border:1px solid #cad5d7;background:white;color:#163c4e}button:hover{border-color:#078571;color:#097465}
+.tag,#play{color:white;background:#096f63;border:0}.body{display:grid;grid-template-columns:1.9fr 1fr;gap:16px}
+section{background:white;border:1px solid #dbe2e4;border-radius:14px;padding:16px}canvas{width:100%;display:block}
+.legend{justify-content:flex-start;gap:20px;font-size:13px;margin:7px 0 0}.legend b{white-space:nowrap}
+.dark{background:#102d3e;color:white;padding:22px;display:flex;flex-direction:column;justify-content:space-between}
+.dark small{color:#b2c8d2}.dark .row{margin:8px 0}h2{margin:4px 0;color:#73ddc5;font-size:23px}
+strong,time{font:600 18px Consolas,monospace;font-variant-numeric:tabular-nums}
+#reason{background:#1a4153;padding:12px;border-radius:7px;border-left:3px solid #ffbc66;min-height:72px;margin:14px 0}
+.controls{margin:16px 0}input{width:100%;cursor:pointer;accent-color:#087866}nav{justify-content:flex-start}#clock{margin-left:auto}
+footer{margin-top:10px}#hint{color:#f9ba6b;font-size:13px;min-height:18px}
+@media(max-width:840px){main{padding:12px}.body{grid-template-columns:1fr}.dark{padding:16px}button{font-size:13px;padding:8px}}
+</style>
+<main><header><div><h1>仓库巡检 · 实验回放</h1><small id="run"></small></div><span class="tag">Gazebo 真值记录</span></header>
+<div class="body"><section><canvas id="map" width="1200" height="900"></canvas>
+<div class="legend"><b style="color:#038575">━ 后轴中心</b><b style="color:#2865ca">┄ 当前规划</b><b style="color:#d45334">● 可移动障碍</b><b>◯ 车身包络</b></div></section>
+<section class="dark"><div><small>当前目标与任务状态</small><h2 id="mode"></h2><div id="hint"></div></div>
+<div><div class="row">导航请求<strong id="v"></strong></div><div class="row">安全层输出<strong id="u"></strong></div><div class="row">车速反馈<strong id="speed"></strong></div>
+<div class="row">虚拟转角反馈<strong id="steer"></strong></div><div class="row">雷达保护余量<strong id="gap"></strong></div>
+<div class="row">CBF 状态<strong id="status"></strong></div></div>
+<div id="reason"></div><div><small>最近 10 秒 · 速度 (m/s)</small>
+<canvas id="chart" width="650" height="155"></canvas>
+<div class="legend"><b style="color:#ced8eb">请求</b><b style="color:#ffbc66">输出</b><b style="color:#65e0c5">反馈</b></div></div></section></div>
+<section class="controls"><nav><button id="play">播放</button><select id="rate" aria-label="回放速度"><option>1</option><option>2</option><option selected>4</option><option>8</option></select>倍速<time id="clock"></time></nav>
+<input id="seek" type="range" min="0" value="0" step="1" aria-label="实验时间轴"><nav id="jump"></nav></section>
+<footer>地图上的车辆与障碍位置来自同一帧世界位姿。曲线是按任务日志采样的 ROS 反馈。保护余量扣除了车身包络、安全距离、制动预留和采样半径，空值表示没有新读数。回放不发送控制指令。</footer></main>
+<script>
+const data=/*DATA*/;
+const {rows,scene,events,plans}=data,$=id=>document.getElementById(id);
+const labels={CHECK:'自检',REQUEST:'请求规划',DRIVE:'导航中',BRAKE:'制动',RETRY:'等待重试',PAUSED:'已暂停',ARRIVED:'已到站',DOCKED:'已返库',FAILED:'任务失败',CANCELED:'已取消'};
+const details={cart_a:'第一次横穿',cart_b:'第二次横穿',roadblock:'通道被占',persistent_blockage:'持续封路，停车重规划','Nav2 status 6':'Nav2 中止本段','Nav2 status 4':'Nav2 报告到达'};
+const last=rows.length-1,ctx=$('map').getContext('2d'),chart=$('chart').getContext('2d');
+const set=(key,value)=>$(key).textContent=value;
+let i=0,playing=false,stamp=0,t=rows[0][0];
+set('run','ROS 2 Humble   /   Fortress 6.18.0   /   '+data.name);
+$('seek').max=last;
+function xy(x,y){return [(x+5)*60,(12-y)*60]}
+function dot(x,y,r,fill,stroke){
+ ctx.beginPath();ctx.arc(...xy(x,y),60*r,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();
+ if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke()}
+}
+function drawMap(r){
+ ctx.fillStyle='#edf2f3';ctx.fillRect(0,0,1200,900);
+ for(const b of scene.boxes){
+   const [x,y]=b.center,[w,h]=b.size;
+   ctx.fillStyle=b.name.startsWith('crate')?'#cc945e':'#506574';
+   ctx.fillRect(...xy(x-w/2,y+h/2),w*60,h*60);
+   if(b.name.startsWith('rack')){ctx.fillStyle='#f6ae58';ctx.fillRect(...xy(x-w/2,y+h/2),w*60,4)}
+ }
+ scene.stations.forEach(([name,x,y],j)=>{
+   dot(x,y,.18,j===r[1]?'#ffb141':'#72cebd');
+   ctx.textAlign='center';ctx.fillStyle='#102d3e';ctx.font='bold 23px Arial';
+   ctx.fillText(name,...xy(x,y+.33));
+ });
+ ctx.lineWidth=6;ctx.strokeStyle='#059a84';ctx.beginPath();
+ for(let k=0;k<=i;k++)ctx.lineTo(...xy(...rows[k][3]));ctx.stroke();
+ const plan=plans.filter(p=>p[0]<=r[0]&&p[1]===r[1]).pop();
+ if(plan&&r[2]==='DRIVE'){
+  ctx.setLineDash([13,9]);ctx.strokeStyle='#2762cc';ctx.lineWidth=4;ctx.beginPath();
+  for(const p of plan[2])ctx.lineTo(...xy(...p));ctx.stroke();ctx.setLineDash([]);
+ }
+ scene.actors.forEach((a,j)=>dot(r[3][2+2*j],r[3][3+2*j],a.radius,'#e76746','#a74029'));
+ const [x,y]=r[3],a=r[4];dot(x+.325*Math.cos(a),y+.325*Math.sin(a),.62,'#09394316','#254857');
+ ctx.save();ctx.translate(...xy(x,y));ctx.rotate(-a);ctx.fillStyle='#0d2c3c';ctx.fillRect(-10,-20,59,40);
+ ctx.fillStyle='#ffbc54';ctx.fillRect(39,-15,6,30);ctx.fillStyle='white';ctx.fillRect(0,-2,25,4);ctx.restore();
+}
+function drawChart(){
+ const c=chart;c.clearRect(0,0,650,155);
+ c.font='20px Arial';c.fillStyle='#cadce5';
+ for(let y of [0,.1,.2]){c.fillText(y.toFixed(1),0,139-y*565);c.fillRect(40,132-y*565,610,1)}
+ const low=rows[i][0]-10;
+ ['#ced8eb','#ffbc66','#65e0c5'].forEach((color,k)=>{
+   c.strokeStyle=color;c.lineWidth=3;c.beginPath();
+   let j=i;while(j>0&&rows[j-1][0]>=low)j--;
+   for(;j<=i;j++)c.lineTo(40+(rows[j][0]-low)*61,132-rows[j][k+5]*565);
+   c.stroke();
+ });
+}
+function render(){
+ const r=rows[i],mode=r[2],ev=events.filter(e=>e.t<=r[0]+.001).pop();
+ const state=i===last?events[events.length-1].mode:mode;
+ set('mode',scene.stations[r[1]][0]+'  /  '+(labels[state]||state));
+ set('hint',ev&&r[0]-ev.t<6?(ev.detail&&ev.detail.via?'已选取绕行中间点':details[ev.detail]||''):'');
+ ['v','u','speed'].forEach((k,j)=>set(k,r[j+5].toFixed(3)+' m/s'));
+ set('steer',(r[8]*180/Math.PI).toFixed(1)+'°');set('gap',r[9]===null?'—':r[9].toFixed(3)+' m');
+ set('status',r[10]);
+ let note='雷达与安全层正在检查前方通道，虚线为本次实际规划。';
+ if(r[10]==='filtered')note='CBF 约束改变了速度或转向，比较请求与输出。';
+ if(r[10]==='infeasible')note='本周期没有满足全部约束的解，控制器请求停车。';
+ if(r[10]==='stopping')note='正在等待车速下降，再重新求解。';
+ if(r[11]==='obstacle_stop')note='激光点进入短距离扫掠区，感知层请求停车。';
+ if(state==='RETRY')note='车辆已停，等待观测更新后再次向 Nav2 请求路径。';
+ if(state==='BRAKE')note='停止行驶许可，等待实测速度降至停车阈值。';
+ if(state==='DOCKED')note='任务管理器确认返库。各站真值误差见本次验收报告。';
+ if(state==='FAILED')note='本次运行未完成，原因见事件日志。';
+ set('reason',note);set('clock',r[0].toFixed(1)+' / '+rows[last][0].toFixed(1)+' s');
+ $('seek').value=i;drawMap(r);drawChart();
+}
+function seek(n){i=Math.min(last,Math.max(0,n));t=rows[i][0];render()}
+function play(v){playing=v;set('play',v?'暂停':'播放');stamp=performance.now()}
+$('play').onclick=()=>{if(i===last)seek(0);play(!playing)};
+$('seek').oninput=e=>seek(Number(e.target.value));
+function button(label,at){
+ const el=document.createElement('button');el.textContent=label;
+ el.onclick=()=>{play(false);seek(rows.findIndex(r=>r[0]>=at))};
+ $('jump').appendChild(el);
+}
+button('起点',0);
+for(const e of events)if(['cart_a','cart_b','roadblock','persistent_blockage'].includes(e.detail))
+ button(details[e.detail],e.t-1);
+const home=events.find(e=>e.goal==='HOME');if(home)button('返库',home.t);
+function tick(now){
+ if(playing){
+   t+=(now-stamp)*Number($('rate').value)/1000;stamp=now;
+   let n=i;while(n<last&&rows[n+1][0]<=t)n++;
+   if(n!==i){i=n;render()}
+   if(i===last)play(false);
+ }
+ requestAnimationFrame(tick)
+}
+render();requestAnimationFrame(tick)
+</script></html>

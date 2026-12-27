@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.16)
+project(ackermann_safety VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+find_package(ament_cmake REQUIRED)
+foreach(dependency ackermann_chassis ackermann_interfaces nav_msgs rclcpp rcl_interfaces std_msgs)
+    find_package(${dependency} REQUIRED)
+endforeach()
+
+add_library(ackermann_cbf STATIC src/cbf.cpp)
+target_include_directories(ackermann_cbf PUBLIC include)
+target_link_libraries(ackermann_cbf PUBLIC ackermann_chassis::ackermann_chassis)
+target_compile_options(ackermann_cbf PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(cbf_node src/cbf_node.cpp)
+target_link_libraries(cbf_node ackermann_cbf)
+ament_target_dependencies(cbf_node ackermann_interfaces nav_msgs rclcpp rcl_interfaces std_msgs)
+target_compile_options(cbf_node PRIVATE -Wall -Wextra -Wpedantic)
+install(TARGETS cbf_node DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_cbf tests/test_cbf.cpp)
+    target_link_libraries(test_cbf ackermann_cbf)
+    add_test(NAME ackermann_cbf COMMAND test_cbf)
+endif()
+ament_package()
+

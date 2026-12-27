@@ -1,0 +1,14 @@
+- ros_topic_name: /scan_native
+  gz_topic_name: /stage_5/lidar
+  ros_type_name: sensor_msgs/msg/LaserScan
+  gz_type_name: ignition.msgs.LaserScan
+  direction: GZ_TO_ROS
+  subscriber_queue: 2
+  publisher_queue: 2
+- ros_topic_name: /imu_native
+  gz_topic_name: /stage_5/imu
+  ros_type_name: sensor_msgs/msg/Imu
+  gz_type_name: ignition.msgs.IMU
+  direction: GZ_TO_ROS
+  subscriber_queue: 2
+  publisher_queue: 2

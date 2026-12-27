@@ -1,0 +1,12 @@
+cbf_node:
+  ros__parameters:
+    speed_cap_mps: 0.2
+    acceleration_mps2: 0.35
+    braking_mps2: 0.55
+    virtual_steering_rate_radps: 0.48
+    footprint_offset_m: 0.325
+    footprint_radius_m: 0.62
+    minimum_clearance_m: 0.05
+    braking_reserve_m: 0.20
+    alpha_per_s: 0.8
+    static_obstacles: [2.25, 1.38, 0.17]

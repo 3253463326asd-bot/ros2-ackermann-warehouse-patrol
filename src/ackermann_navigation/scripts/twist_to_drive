@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Convert feasible Nav2 forward Twist requests to rear-axle Ackermann commands."""
+
+import math
+import time
+from std_msgs.msg import Bool
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from geometry_msgs.msg import Twist
+from ackermann_interfaces.msg import Drive
+
+
+class Adapter(Node):
+    def __init__(self):
+        super().__init__("nav_twist_to_drive")
+        self.output = self.create_publisher(Drive, "/perception/drive_requested", 1)
+        self.create_subscription(Twist, "/navigation/cmd_vel", self.receive, 1)
+        self.last_steering = 0.0
+        self.guard = self.declare_parameter("require_permit", False).value
+        self.deadline = 0.
+        if self.guard:
+            self.create_subscription(Bool, "/patrol/permit", self.permit, 1)
+            self.create_timer(.05, self.check)
+
+    def permit(self, msg):
+        self.deadline = time.monotonic() + .4 if msg.data else 0.
+        self.check()
+
+    def check(self):
+        if time.monotonic() >= self.deadline:
+            self.receive(Twist())
+
+    def receive(self, msg):
+        speed, turn = msg.linear.x, msg.angular.z
+        request = Drive(speed_mps=0., steering_rad=self.last_steering)
+        request.header.stamp = self.get_clock().now().to_msg()
+        request.header.frame_id = "base_link"
+        if (not self.guard or time.monotonic() < self.deadline) and math.isfinite(speed) and math.isfinite(turn) and speed > .012:
+            curvature = max(-.70505, min(.70505, turn / speed))
+            self.last_steering = math.atan(.65 * curvature)
+            request.speed_mps = min(speed, .2)
+            request.steering_rad = self.last_steering
+        self.output.publish(request)
+
+
+def main():
+    rclpy.init()
+    node = Adapter()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()
+

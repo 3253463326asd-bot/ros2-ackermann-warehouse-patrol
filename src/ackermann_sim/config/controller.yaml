@@ -1,0 +1,19 @@
+chassis_node:
+  ros__parameters:
+    wheelbase_m: 0.650
+    front_track_m: 0.585
+    rear_track_m: 0.585
+    wheel_radius_m: 0.164
+    max_inner_steering_rad: 0.5235987755982988
+    max_rear_axle_speed_mps: 0.5
+    max_rear_wheel_speed_radps: 4.0
+    max_acceleration_mps2: 0.4
+    max_braking_mps2: 0.6
+    watchdog_braking_mps2: 0.8
+    max_front_steering_rate_radps: 1.0
+    command_timeout_ms: 300
+    feedback_timeout_ms: 500
+    control_period_ms: 20
+    odom_frame: odom
+    base_frame: base_link
+

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(ackermann_navigation)
+find_package(ament_cmake REQUIRED)
+install(PROGRAMS scripts/twist_to_drive DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+ament_package()

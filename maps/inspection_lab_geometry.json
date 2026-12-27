@@ -1,0 +1,114 @@
+{
+  "origin_m": [
+    -2,
+    -3
+  ],
+  "size_m": [
+    8,
+    6
+  ],
+  "resolution_m": 0.05,
+  "boxes": [
+    {
+      "name": "west_wall",
+      "center": [
+        -1.45,
+        0,
+        0.4
+      ],
+      "size": [
+        0.16,
+        5.06,
+        0.8
+      ]
+    },
+    {
+      "name": "east_wall",
+      "center": [
+        5.45,
+        0,
+        0.4
+      ],
+      "size": [
+        0.16,
+        5.06,
+        0.8
+      ]
+    },
+    {
+      "name": "north_wall",
+      "center": [
+        2,
+        2.45,
+        0.4
+      ],
+      "size": [
+        7.06,
+        0.16,
+        0.8
+      ]
+    },
+    {
+      "name": "south_wall",
+      "center": [
+        2,
+        -2.45,
+        0.4
+      ],
+      "size": [
+        7.06,
+        0.16,
+        0.8
+      ]
+    },
+    {
+      "name": "north_shelf",
+      "center": [
+        3.65,
+        1.53,
+        0.38
+      ],
+      "size": [
+        0.9,
+        0.8,
+        0.76
+      ]
+    },
+    {
+      "name": "south_shelf",
+      "center": [
+        0.9,
+        -1.78,
+        0.38
+      ],
+      "size": [
+        0.6,
+        0.7,
+        0.76
+      ]
+    },
+    {
+      "name": "west_shelf",
+      "center": [
+        -0.4,
+        1.78,
+        0.38
+      ],
+      "size": [
+        0.75,
+        0.58,
+        0.76
+      ]
+    }
+  ],
+  "crossing": {
+    "name": "crossing_obstacle",
+    "center": [
+      1.65,
+      1.72,
+      0.3
+    ],
+    "radius": 0.17,
+    "height": 0.6
+  }
+}

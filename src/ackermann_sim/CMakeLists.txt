@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.16)
+project(ackermann_sim)
+find_package(ament_cmake REQUIRED)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+foreach(dependency ackermann_chassis ackermann_interfaces geometry_msgs nav_msgs rclcpp rcl_interfaces sensor_msgs std_msgs tf2_ros)
+    find_package(${dependency} REQUIRED)
+endforeach()
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FORTRESS_IO REQUIRED IMPORTED_TARGET ignition-transport11 ignition-msgs8)
+add_executable(move_crossing src/move_crossing.cpp)
+target_link_libraries(move_crossing PkgConfig::FORTRESS_IO)
+target_compile_options(move_crossing PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(chassis_node src/chassis_node.cpp)
+target_link_libraries(chassis_node ackermann_chassis::ackermann_chassis)
+ament_target_dependencies(chassis_node ackermann_interfaces geometry_msgs nav_msgs rclcpp rcl_interfaces sensor_msgs std_msgs tf2_ros)
+target_compile_options(chassis_node PRIVATE -Wall -Wextra -Wpedantic)
+install(TARGETS chassis_node move_crossing DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+ament_package()
+

@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Publish Fortress sensor measurements, surface detections, and a swept-footprint stop gate."""
+import math
+import time
+
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from ackermann_interfaces.msg import Drive, SurfaceScan
+from nav_msgs.msg import Odometry
+from ackermann_perception.tracking import SurfaceTracker
+from geometry_msgs.msg import Pose, PoseArray
+from sensor_msgs.msg import Imu, LaserScan
+from std_msgs.msg import String
+
+from ackermann_perception.scene import EXTRINSICS
+
+
+MAX_VIRTUAL_STEER = .4297218986
+WHEELBASE = .650
+LOOKAHEAD = .27
+FRONT = .91
+REAR = -.24
+HALF_WIDTH = .45
+TIMEOUT = .35
+
+
+def clusters(scan):
+    """Adjacent valid rays less than 0.20 m apart form a scan surface."""
+    groups, current = [], []
+    angle = scan.angle_min
+    for distance in scan.ranges:
+        if math.isfinite(distance) and scan.range_min <= distance <= scan.range_max:
+            point = (distance * math.cos(angle), distance * math.sin(angle))
+            if current and math.dist(current[-1], point) > .20:
+                groups.append(current)
+                current = []
+            current.append(point)
+        elif current:
+            groups.append(current)
+            current = []
+        angle += scan.angle_increment
+    if current:
+        groups.append(current)
+    return groups
+
+
+def swept_boxes(measured_steer, requested_steer):
+    angles = (measured_steer, .5*(measured_steer + requested_steer), requested_steer)
+    for angle in angles:
+        curvature = math.tan(angle) / WHEELBASE
+        for s in (0., .09, .18, LOOKAHEAD):
+            yaw = curvature * s
+            if abs(curvature) < 1e-7:
+                x, y = s, 0.
+            else:
+                x, y = math.sin(yaw)/curvature, (1. - math.cos(yaw))/curvature
+            yield x, y, math.cos(yaw), math.sin(yaw)
+
+
+def is_blocked(points, measured_steer, requested_steer):
+    for x, y, c, s in swept_boxes(measured_steer, requested_steer):
+        for px, py in points:
+            dx, dy = px-x, py-y
+            if REAR <= c*dx+s*dy <= FRONT and abs(-s*dx+c*dy) <= HALF_WIDTH:
+                return True
+    return False
+
+
+def stamp_ns(stamp):
+    return stamp.sec * 1000000000 + stamp.nanosec
+
+
+class NodeImpl(Node):
+    def __init__(self):
+        super().__init__("perception_node")
+        self.tracker = None
+        self.odom = None
+        if self.declare_parameter("track_surfaces", False).value:
+            self.tracker = SurfaceTracker()
+            self.surface_pub = self.create_publisher(SurfaceScan, "obstacles/surfaces", qos_profile_sensor_data)
+            self.create_subscription(Odometry, "odom", self.on_odom, qos_profile_sensor_data)
+        self.nominal = self.nominal_time = None
+        self.points = self.scan_time = self.scan_stamp = None
+        self.feedback_time = None
+        self.measured_steering = self.held_steering = 0.
+        self.scan_pub = self.create_publisher(LaserScan, "scan", qos_profile_sensor_data)
+        self.imu_pub = self.create_publisher(Imu, "imu/data", qos_profile_sensor_data)
+        self.obstacles = self.create_publisher(PoseArray, "obstacles/detections", 5)
+        self.output = self.create_publisher(Drive, "perception/drive_safe", 1)
+        self.status = self.create_publisher(String, "perception/status", 10)
+        self.create_subscription(LaserScan, "scan_native", self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(Imu, "imu_native", self.on_imu, qos_profile_sensor_data)
+        self.create_subscription(Drive, "drive_feedback", self.on_feedback, qos_profile_sensor_data)
+        self.create_subscription(Drive, "perception/drive_requested", self.on_command, 1)
+        # Wall-time processing keeps expiry active when the simulation clock stops.
+        from rclpy.clock import Clock, ClockType
+        self.timer = self.create_timer(.025, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
+    def on_odom(self, msg):
+        p = msg.pose.pose
+        q = p.orientation
+        if msg.header.frame_id == "odom" and msg.child_frame_id == "base_link":
+            self.odom = (stamp_ns(msg.header.stamp), p.position.x, p.position.y,
+                         2*math.atan2(q.z, q.w))
+
+    def on_scan(self, scan):
+        stamp = stamp_ns(scan.header.stamp)
+        if self.scan_stamp is not None and stamp <= self.scan_stamp:
+            if stamp < self.scan_stamp:
+                self.scan_time = self.nominal_time = None
+                self.scan_stamp = stamp
+            return
+        if (not 10 <= len(scan.ranges) <= 4000 or not scan.angle_increment > 0.
+                or not all(map(math.isfinite, (scan.angle_min, scan.angle_increment, scan.range_min, scan.range_max)))
+                or not .0 <= scan.range_min < scan.range_max
+                or (len(scan.ranges)-1)*scan.angle_increment < 6.0):
+            self.scan_time = None
+            return
+        groups = clusters(scan)
+        scan.header.frame_id = "lidar_link"
+        self.scan_pub.publish(scan)
+        observations = PoseArray()
+        observations.header = scan.header
+        for group in groups:
+            if len(group) >= 2:
+                pose = Pose()
+                pose.position.x = sum(p[0] for p in group) / len(group)
+                pose.position.y = sum(p[1] for p in group) / len(group)
+                pose.orientation.w = 1.
+                observations.poses.append(pose)
+        self.obstacles.publish(observations)
+        sx, sy, _ = EXTRINSICS["lidar_link"]
+        self.points = [(x+sx, y+sy) for group in groups for x, y in group]
+        if self.tracker and self.odom and abs(stamp - self.odom[0]) < 100_000_000:
+            samples = self.tracker.update(groups, self.odom[1:], stamp * 1e-9, sx)
+            surfaces = SurfaceScan()
+            surfaces.header.stamp = scan.header.stamp
+            surfaces.header.frame_id = "odom"
+            if len(self.points) >= 3:
+                for _, x, y, vx, vy in samples:
+                    surfaces.x.append(x)
+                    surfaces.y.append(y)
+                    surfaces.vx.append(vx)
+                    surfaces.vy.append(vy)
+            self.surface_pub.publish(surfaces)
+        self.scan_stamp = stamp
+        # This indoor profile always observes the walls. A blank scan is invalid.
+        self.scan_time = time.monotonic() if len(self.points) >= 3 else None
+
+    def on_imu(self, imu):
+        imu.header.frame_id = "imu_link"
+        self.imu_pub.publish(imu)
+
+    def on_feedback(self, msg):
+        if math.isfinite(msg.steering_rad) and abs(msg.steering_rad) < .70:
+            self.measured_steering = msg.steering_rad
+            self.feedback_time = time.monotonic()
+        else:
+            self.feedback_time = None
+
+    def on_command(self, msg):
+        self.nominal = (msg.speed_mps, msg.steering_rad)
+        self.nominal_time = time.monotonic()
+
+    def tick(self):
+        now = time.monotonic()
+        fresh = lambda stamp: stamp is not None and now - stamp <= TIMEOUT
+        speed, angle = 0., self.held_steering
+        if not fresh(self.scan_time):
+            state = "scan_stale"
+        elif not fresh(self.feedback_time):
+            state = "feedback_stale"
+        elif not fresh(self.nominal_time):
+            state = "command_stale"
+        elif not all(map(math.isfinite, self.nominal)):
+            state = "invalid_command"
+        else:
+            desired_v, desired_steer = self.nominal
+            desired_steer = max(-MAX_VIRTUAL_STEER, min(MAX_VIRTUAL_STEER, desired_steer))
+            if is_blocked(self.points, self.measured_steering, desired_steer):
+                state = "obstacle_stop"
+            else:
+                speed = max(0., min(.20, desired_v))
+                angle = self.held_steering = desired_steer
+                state = "clear"
+        message = Drive(speed_mps=speed, steering_rad=angle)
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.frame_id = "base_link"
+        self.output.publish(message)
+        self.status.publish(String(data=state))
+
+
+def main():
+    rclpy.init()
+    node = NodeImpl()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()
+
